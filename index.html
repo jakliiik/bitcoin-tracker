@@ -1,0 +1,153 @@
+<!doctype html><html lang="cs"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Můj Bitcoin</title><link rel="manifest" href="manifest.json"><link rel="apple-touch-icon" href="icon.png">
+<style>
+:root{color-scheme:light dark;--bg:#fff;--fg:#1c1a17;--mut:#6f6a62;--line:#e6e1d9;--o:#F7931A}
+@media(prefers-color-scheme:dark){:root{--bg:#17150f;--fg:#f3efe8;--mut:#a7a096;--line:#38332a}}
+body{margin:0;background:var(--bg);color:var(--fg);font:17px/1.45 -apple-system,sans-serif;padding:env(safe-area-inset-top) 16px env(safe-area-inset-bottom)}
+main{max-width:1000px;margin:auto;display:grid;gap:24px;padding:16px 0}
+@media(min-width:800px){main{grid-template-columns:1fr 1fr}.wide{grid-column:1/-1}}
+h1,h2{margin:0 0 8px;font-size:18px}
+#avg{font-size:clamp(40px,9vw,76px);font-weight:700;color:var(--o);font-variant-numeric:tabular-nums}
+.r{display:flex;justify-content:space-between;gap:12px;padding:7px 0;border-bottom:1px solid var(--line)}
+.r b{text-align:right;font-variant-numeric:tabular-nums}
+small{color:var(--mut)}
+button,input,select{font:inherit;color:inherit;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:10px}
+button.p{background:var(--o);border-color:var(--o);color:#000;font-weight:600}
+label{display:grid;margin:8px 0}dialog{background:var(--bg);color:var(--fg);border:1px solid var(--line);border-radius:12px;width:min(90vw,420px)}
+svg{width:100%;height:220px;overflow:visible}
+</style></head><body><main>
+<section class="wide"><h1>Můj Bitcoin</h1><small>Průměrná nákupní cena 1 BTC</small><div id="avg">—</div><div id="sub"></div>
+<p><button class="p" id="add">Přidat transakci</button></p><small id="st"></small></section>
+<section><h2>Portfolio</h2><div id="sum"></div></section>
+<section><h2>Vývoj průměrné ceny v USD</h2><select id="per"><option value="0">Celé období</option><option value="30">1 měsíc</option><option value="91">3 měsíce</option><option value="182">6 měsíců</option><option value="365">1 rok</option></select><div id="chart"></div><small id="pt"></small></section>
+<section class="wide"><h2>Historie</h2><div id="hist"></div></section>
+<section class="wide"><h2>Zálohování</h2><button id="bj">Uložit zálohu JSON</button> <button id="bc">Export CSV</button>
+<label>Obnovit ze zálohy<input type="file" id="imp" accept=".json,application/json"></label><small id="info"></small></section>
+</main>
+<dialog id="dlg"><form id="f">
+<label>Typ<select name="type"><option value="buy">Nákup</option><option value="sell">Prodej</option></select></label>
+<label>Datum a čas<input type="datetime-local" name="date" step="1" required></label>
+<label>Množství BTC<input name="btc" inputmode="decimal" required></label>
+<label>Zaplaceno / přijato CZK (vč. poplatku)<input name="czk" inputmode="decimal" required></label>
+<label>Kurz BTC/CZK z objednávky<input name="rate" inputmode="decimal" required></label>
+<label>CZK za 1 USD (prázdné = automaticky)<input name="fx" inputmode="decimal"></label>
+<button class="p">Uložit</button> <button type="button" id="no">Zrušit</button> <button type="button" id="del">Smazat</button>
+</form></dialog>
+<script>
+const $=id=>document.getElementById(id),S=10n**18n,K='mujbitcoin';
+// přesná desetinná aritmetika: celá čísla s 18 místy
+function num(s){s=String(s).replace(/\s/g,'').replace(',','.');if(!/^\d+(\.\d{0,18})?$/.test(s))return null;const[a,b='']=s.split('.');return BigInt(a)*S+BigInt(b.padEnd(18,'0'))}
+const str=v=>{const n=v<0n?-v:v,d=String(n%S).padStart(18,'0').replace(/0+$/,'');return(v<0n?'-':'')+n/S+(d?'.'+d:'')};
+const div=(a,b)=>a*S/b,mul=(a,b)=>a*b/S,n=v=>Number(v)/1e18;
+const money=(v,c)=>v==null?'—':n(v).toLocaleString('cs-CZ',{style:'currency',currency:c});
+const esc=s=>String(s).replace(/[&<>"]/g,c=>'&#'+c.charCodeAt(0)+';');
+const usd=t=>t.fx?div(num(t.czk),num(t.fx)):null;
+const sorted=l=>[...l].sort((a,b)=>a.date.localeCompare(b.date));
+function calc(list){
+  const p={btc:0n,czk:0n,usd:0n,rc:0n,ru:0n,ok:true,full:true,pts:[]};
+  for(const t of sorted(list)){
+    const q=num(t.btc),c=num(t.czk),u=usd(t);
+    if(u==null)p.full=false;
+    if(t.type==='buy'){p.btc+=q;p.czk+=c;p.usd+=u||0n}
+    else{
+      if(q>p.btc){p.ok=false;return p}
+      const oc=p.czk*q/p.btc,ou=p.usd*q/p.btc;
+      p.rc+=c-oc;p.ru+=(u||0n)-ou;p.btc-=q;p.czk-=oc;p.usd-=ou;
+    }
+    if(p.full&&p.btc)p.pts.push({d:t.date,v:n(div(p.usd,p.btc))});
+  }
+  return p;
+}
+function test(){
+  const t=(d,type,czk,fx)=>({date:d,type,btc:'0.001',czk,fx});
+  const l=[t('1','buy','1000','20'),t('2','buy','2000','25')],a=calc(l);
+  l.push(t('3','sell','1800','24'));const b=calc(l);
+  l.push(t('4','sell','1800','24'));const c=calc(l);
+  return div(a.usd,a.btc)===num('65000')&&div(b.usd,b.btc)===num('65000')&&b.rc===num('300')&&b.ru===num('10')&&c.btc===0n&&c.ru===num('20')&&!calc([t('1','sell','1','20')]).ok;
+}
+let list=[],broken=false,price=null,edit=null,failed=false;
+try{list=JSON.parse(localStorage.getItem(K)||'[]');calc(list)}catch(e){broken=true;list=[]}
+try{price=JSON.parse(localStorage.getItem(K+'p'))}catch(e){}
+function commit(l){
+  if(broken){alert('Uložená data nelze načíst, ukládání je vypnuté.');return false}
+  if(!calc(l).ok){alert('Nelze provést: prodali byste víc BTC, než v tu chvíli vlastníte.');return false}
+  try{localStorage.setItem(K,JSON.stringify(l))}catch(e){alert('Uložení selhalo.');return false}
+  list=l;draw();return true;
+}
+async function getJSON(u){const r=await fetch(u,{signal:AbortSignal.timeout(10000)});if(!r.ok)throw 0;return r.json()}
+async function getFx(iso){
+  const d=new Date(iso).toLocaleDateString('sv-SE',{timeZone:'Europe/Prague'});
+  try{const u=(await getJSON('https://api.cnb.cz/cnbapi/exrates/daily?lang=EN&date='+d)).rates.find(r=>r.currencyCode==='USD');
+    return{fx:String(u.rate/u.amount),src:'ČNB denní kurz '+u.validFor+' (náhradní, ne intradenní)'}}catch(e){}
+  try{const j=await getJSON('https://api.frankfurter.dev/v1/'+d+'?base=USD&symbols=CZK');
+    return{fx:String(j.rates.CZK),src:'ECB (Frankfurter) '+j.date+' (náhradní, ne intradenní)'}}catch(e){}
+  return{fx:'',src:'Kurz čeká na doplnění'};
+}
+function draw(){
+  const p=calc(list),has=p.btc>0n,avg=has&&p.full?div(p.usd,p.btc):null;
+  const pu=price&&num(price.usd),pc=price&&num(price.czk);
+  const vu=price?mul(p.btc,pu):null,vc=price?mul(p.btc,pc):null;
+  $('avg').textContent=money(avg,'USD');
+  $('sub').textContent='V korunách '+money(has?div(p.czk,p.btc):null,'CZK')+(avg&&pu?', aktuální cena je '+((n(pu)/n(avg)-1)*100).toFixed(2).replace('.',',')+' % vůči průměru':'');
+  $('st').textContent=price?(failed?'⚠️ Cena nedostupná, poslední známá z ':'Aktualizováno ')+price.at:'Cena zatím nenačtena';
+  const u=v=>p.full?v:null;
+  $('sum').innerHTML=[['Držím BTC',str(p.btc)],['Pořizovací náklady CZK',money(p.czk,'CZK')],['Pořizovací náklady USD',money(u(p.usd),'USD')],
+   ['Cena BTC',money(pc,'CZK')+'<br>'+money(pu,'USD')],['Hodnota',money(vc,'CZK')+'<br>'+money(vu,'USD')],
+   ['Nerealizováno CZK',money(price?vc-p.czk:null,'CZK')],['Nerealizováno USD',money(price?u(vu-p.usd):null,'USD')],
+   ['Realizováno CZK',money(p.rc,'CZK')],['Realizováno USD',money(u(p.ru),'USD')],
+   ['Celkový výsledek CZK',money(price?vc-p.czk+p.rc:null,'CZK')],['Celkový výsledek USD',money(price?u(vu-p.usd+p.ru):null,'USD')]]
+   .map(([a,b])=>`<div class="r"><span>${a}</span><b>${b}</b></div>`).join('');
+  $('hist').innerHTML=sorted(list).reverse().map(t=>`<div class="r" data-id="${esc(t.id)}"><span>${t.type==='buy'?'Nákup':'Prodej'} ${esc(t.btc)} BTC<br><small>${new Date(t.date).toLocaleString('cs-CZ')}<br>BTC/CZK ${esc(t.rate)}, CZK/USD ${esc(t.fx||'—')}<br>${esc(t.src)}</small></span><b>${money(num(t.czk),'CZK')}<br><small>${money(usd(t),'USD')}</small><br><button>Upravit</button></b></div>`).join('')||'<small>Zatím žádné transakce. Přidejte první nákup.</small>';
+  chart(p.pts);
+  $('info').textContent=(test()?'Testy výpočtů prošly.':'POZOR: testy výpočtů selhaly.')+' Poslední export: '+(localStorage.getItem(K+'b')||'nikdy');
+}
+function chart(all){
+  const days=+$('per').value,now=Date.now(),from=days?now-days*864e5:Date.parse(all[0]?.d||now);
+  const before=all.filter(x=>Date.parse(x.d)<from).pop();
+  const pts=(before?[{d:new Date(from).toISOString(),v:before.v}]:[]).concat(all.filter(x=>Date.parse(x.d)>=from));
+  if(!pts.length){$('chart').innerHTML='<p><small>Graf se zobrazí po zadání nákupu.</small></p>';return}
+  const vs=pts.map(x=>x.v),lo=Math.min(...vs)*.95,hi=Math.max(...vs)*1.05;
+  const X=d=>(Date.parse(d)-from)/(now-from||1)*600,Y=v=>200-(v-lo)/(hi-lo)*190;
+  let path='M'+X(pts[0].d)+','+Y(pts[0].v);
+  pts.slice(1).forEach(x=>path+='H'+X(x.d)+'V'+Y(x.v));path+='H600';
+  $('chart').innerHTML=`<svg viewBox="0 0 600 210" preserveAspectRatio="none"><path d="${path}" fill="none" stroke="#F7931A" stroke-width="3"/>${pts.map(x=>`<circle cx="${X(x.d)}" cy="${Y(x.v)}" r="9" fill="#F7931A" data-t="${new Date(x.d).toLocaleDateString('cs-CZ')}: ${x.v.toFixed(2)} USD"/>`).join('')}</svg>`;
+}
+const f=$('f');
+const local=iso=>{const d=new Date(iso);return new Date(d-d.getTimezoneOffset()*6e4).toISOString().slice(0,19)};
+function open(t){edit=t;f.reset();f.elements.date.value=local(t?t.date:new Date());
+  if(t)for(const k of['type','btc','czk','rate','fx'])f.elements[k].value=t[k];
+  $('del').hidden=!t;$('dlg').showModal()}
+f.onsubmit=async e=>{e.preventDefault();const v=Object.fromEntries(new FormData(f));
+  for(const k of['btc','czk','rate','fx']){if(k==='fx'&&!v.fx)continue;const x=num(v[k]);if(!x){alert('Zkontrolujte čísla.');return}v[k]=str(x)}
+  const old=edit,btn=f.querySelector('.p');btn.disabled=true;
+  const same=old&&local(old.date)===local(v.date);v.date=same?old.date:new Date(v.date).toISOString();
+  const untouched=old&&v.fx===old.fx;
+  if(!v.fx||(untouched&&!same))Object.assign(v,await getFx(v.date));else v.src=untouched?old.src:'Ručně zadáno';
+  btn.disabled=false;v.id=old?old.id:crypto.randomUUID();
+  const dup=list.some(t=>t.id!==v.id&&t.type===v.type&&t.btc===v.btc&&t.czk===v.czk&&Math.abs(Date.parse(t.date)-Date.parse(v.date))<6e4);
+  if(dup&&!confirm('Stejná transakce už existuje. Přesto uložit?'))return;
+  if(commit(list.filter(t=>t.id!==v.id).concat(v)))$('dlg').close()};
+$('add').onclick=()=>open();$('no').onclick=()=>$('dlg').close();
+$('del').onclick=()=>{if(confirm('Opravdu smazat transakci?')&&commit(list.filter(t=>t.id!==edit.id)))$('dlg').close()};
+$('hist').onclick=e=>{if(e.target.tagName==='BUTTON')open(list.find(t=>t.id===e.target.closest('[data-id]').dataset.id))};
+$('chart').onclick=e=>{$('pt').textContent=e.target.dataset.t||''};$('per').onchange=draw;
+function save(name,text,type){const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([text],{type}));a.download=name;a.click();
+  localStorage.setItem(K+'b',new Date().toLocaleString('cs-CZ'));draw()}
+const day=()=>new Date().toISOString().slice(0,10);
+$('bj').onclick=()=>save(`muj-bitcoin-${day()}.json`,JSON.stringify(list,null,1),'application/json');
+$('bc').onclick=()=>save(`muj-bitcoin-${day()}.csv`,'\ufeff'+['Typ;Datum;BTC;CZK;BTC/CZK;CZK/USD;USD;Zdroj',...sorted(list).map(t=>[t.type==='buy'?'Nákup':'Prodej',t.date,t.btc,t.czk,t.rate,t.fx,usd(t)==null?'':str(usd(t)),t.src].join(';'))].join('\n'),'text/csv');
+$('imp').onchange=async e=>{try{
+  const d=JSON.parse(await e.target.files[0].text());
+  if(!d.every(t=>t.id&&['buy','sell'].includes(t.type)&&!isNaN(Date.parse(t.date))&&num(t.btc)&&num(t.czk)&&num(t.rate)&&(!t.fx||num(t.fx))))throw 0;
+  const ids=new Set(list.map(t=>t.id));if(commit(list.concat(d.filter(t=>!ids.has(t.id)))))alert('Obnoveno.');
+ }catch(x){alert('Soubor není platná záloha.')}e.target.value=''};
+async function refresh(){
+  try{const b=(await getJSON('https://api.coingecko.com/api/v3/simple/price?ids=bitcoin&vs_currencies=usd,czk')).bitcoin;
+    price={usd:String(b.usd),czk:String(b.czk),at:new Date().toLocaleString('cs-CZ')};failed=false;localStorage.setItem(K+'p',JSON.stringify(price))}catch(e){failed=true}
+  for(const t of list.filter(t=>!t.fx)){const r=await getFx(t.date);if(r.fx)commit(list.map(x=>x.id===t.id&&!x.fx?{...x,...r}:x))}
+  draw();
+}
+navigator.storage?.persist?.();navigator.serviceWorker?.register('sw.js');
+draw();refresh();setInterval(refresh,60000);
+</script></body></html>
