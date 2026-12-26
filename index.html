@@ -22,7 +22,7 @@ svg{width:100%;height:220px;overflow:visible}
 <section><h2>Portfolio</h2><div id="sum"></div></section>
 <section><h2>Vývoj průměrné ceny v USD</h2><select id="per"><option value="0">Celé období</option><option value="30">1 měsíc</option><option value="91">3 měsíce</option><option value="182">6 měsíců</option><option value="365">1 rok</option></select><div id="chart"></div><small id="pt"></small></section>
 <section class="wide"><h2>Historie</h2><div id="hist"></div></section>
-<section class="wide"><h2>Zálohování</h2><button id="bj">Uložit zálohu JSON</button> <button id="bc">Export CSV</button>
+<section class="wide"><h2>Synchronizace a zálohování</h2><p><button id="syb">Nastavit synchronizaci</button> <button id="syn">Synchronizovat teď</button><br><small id="sy"></small></p><button id="bj">Uložit zálohu JSON</button> <button id="bc">Export CSV</button>
 <label>Obnovit ze zálohy<input type="file" id="imp" accept=".json,application/json"></label><small id="info"></small></section>
 </main>
 <dialog id="dlg"><form id="f">
@@ -66,14 +66,18 @@ function test(){
   l.push(t('4','sell','1800','24'));const c=calc(l);
   return div(a.usd,a.btc)===num('65000')&&div(b.usd,b.btc)===num('65000')&&b.rc===num('300')&&b.ru===num('10')&&c.btc===0n&&c.ru===num('20')&&!calc([t('1','sell','1','20')]).ok;
 }
-let list=[],broken=false,price=null,edit=null,failed=false;
+let dead=JSON.parse(localStorage.getItem('mujbitcoin'+'d')||'{}'),list=[],broken=false,price=null,edit=null,failed=false;
 try{list=JSON.parse(localStorage.getItem(K)||'[]');calc(list)}catch(e){broken=true;list=[]}
 try{price=JSON.parse(localStorage.getItem(K+'p'))}catch(e){}
 function commit(l){
   if(broken){alert('Uložená data nelze načíst, ukládání je vypnuté.');return false}
   if(!calc(l).ok){alert('Nelze provést: prodali byste víc BTC, než v tu chvíli vlastníte.');return false}
   try{localStorage.setItem(K,JSON.stringify(l))}catch(e){alert('Uložení selhalo.');return false}
-  list=l;draw();return true;
+  const now=Date.now(),old=new Map(list.map(t=>[t.id,t])),ids=new Set(l.map(t=>t.id));
+  for(const t of l)if(JSON.stringify(t)!==JSON.stringify(old.get(t.id)))t.mod=now;
+  for(const t of list)if(!ids.has(t.id))dead[t.id]=now;
+  localStorage.setItem(K,JSON.stringify(l));localStorage.setItem(K+'d',JSON.stringify(dead));
+  list=l;draw();setTimeout(sync);return true;
 }
 async function getJSON(u){const r=await fetch(u,{signal:AbortSignal.timeout(10000)});if(!r.ok)throw 0;return r.json()}
 async function getFx(iso){
@@ -148,6 +152,44 @@ async function refresh(){
   for(const t of list.filter(t=>!t.fx)){const r=await getFx(t.date);if(r.fx)commit(list.map(x=>x.id===t.id&&!x.fx?{...x,...r}:x))}
   draw();
 }
+let busy=false,again=false;
+const cfg=()=>JSON.parse(localStorage.getItem(K+'s')||'null');
+const say=m=>$('sy').textContent=m;
+const canon=(tx,d)=>JSON.stringify([[...tx].sort((a,b)=>a.id.localeCompare(b.id)),Object.keys(d).sort().map(k=>[k,d[k]])]);
+function gh(c,path,opt={}){return fetch('https://api.github.com/repos/'+c.repo+path,{...opt,cache:'no-store',signal:AbortSignal.timeout(15000),headers:{Authorization:'Bearer '+c.token,Accept:'application/vnd.github+json'}})}
+async function sync(){
+  const c=cfg();if(!c){say('Synchronizace není na tomto zařízení nastavena.');return}
+  if(broken)return;
+  if(busy){again=true;return}
+  busy=true;
+  try{
+    const info=await gh(c,'');if(!info.ok)throw'chyba '+info.status+', zkontrolujte název repozitáře a token';
+    if(!(await info.json()).private)throw'repozitář je veřejný, použijte soukromý';
+    const r=await gh(c,'/contents/data.json');let remote={tx:[],dead:{}},sha;
+    if(r.ok){const j=await r.json();sha=j.sha;remote=JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(j.content.replace(/\n/g,'')),x=>x.charCodeAt(0))))}
+    else if(r.status!==404)throw'chyba čtení '+r.status;
+    // sloučení: u každého záznamu vyhrává novější změna, smazání se pamatuje
+    const d={...remote.dead};for(const k in dead)d[k]=Math.max(dead[k],d[k]||0);
+    const m=new Map();for(const t of[...remote.tx,...list])if(!m.has(t.id)||(t.mod||0)>=(m.get(t.id).mod||0))m.set(t.id,t);
+    const tx=[...m.values()].filter(t=>!(d[t.id]>=(t.mod||0)));
+    if(!calc(tx).ok)throw'po sloučení by se prodalo víc BTC, než vlastníte. Zkontrolujte prodeje';
+    dead=d;list=tx;localStorage.setItem(K,JSON.stringify(tx));localStorage.setItem(K+'d',JSON.stringify(d));draw();
+    if(canon(tx,d)!==canon(remote.tx,remote.dead)){
+      const bytes=new TextEncoder().encode(JSON.stringify({tx,dead:d}));
+      const w=await gh(c,'/contents/data.json',{method:'PUT',body:JSON.stringify({message:'sync',sha,content:btoa(Array.from(bytes,x=>String.fromCharCode(x)).join(''))})});
+      if(w.status===409){again=true}else if(!w.ok)throw'chyba zápisu '+w.status+', token potřebuje Contents: Read and write';
+    }
+    say('Synchronizováno '+new Date().toLocaleString('cs-CZ'));
+  }catch(e){say('⚠️ Nesynchronizováno: '+(typeof e==='string'?e:'bez připojení nebo neplatná data'))}
+  busy=false;if(again){again=false;setTimeout(sync,2000)}
+}
+$('syb').onclick=()=>{
+  const repo=prompt('Soukromý repozitář (jméno/muj-bitcoin-data)',cfg()?.repo||'');if(!repo)return;
+  const token=prompt('GitHub token');if(!token)return;
+  localStorage.setItem(K+'s',JSON.stringify({repo:repo.trim(),token:token.trim()}));sync()};
+$('syn').onclick=sync;
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)sync()});
+sync();setInterval(sync,60000);
 navigator.storage?.persist?.();navigator.serviceWorker?.register('sw.js');
 draw();refresh();setInterval(refresh,60000);
 </script></body></html>
